@@ -58,3 +58,6 @@ scripts/price_cache.pkl
 
 # superpowers SDD scratch (ledger/briefs/reports)
 .superpowers/
+
+# 수집기 중복 실행 방지 잠금 파일
+newsquant_*.lock

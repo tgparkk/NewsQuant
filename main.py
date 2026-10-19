@@ -10,6 +10,7 @@ from threading import Thread
 from news_scraper.logging_setup import setup_logging
 from news_scraper.scheduler import NewsScheduler
 from news_scraper.database import NewsDatabase
+from news_scraper.single_instance import exit_if_already_running
 
 # 로깅 설정
 setup_logging()
@@ -42,6 +43,9 @@ def show_statistics():
 
 def main():
     """메인 함수"""
+    # 중복 실행 방지 — DB·API·스케줄러보다 먼저
+    exit_if_already_running("collector")
+
     print("=" * 60)
     print("주식 뉴스 수집 시스템 v2.0 (글로벌 + 지수 예측)")
     print("=" * 60)
