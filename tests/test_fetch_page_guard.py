@@ -469,3 +469,71 @@ def test_앞선_charset이_무효하면_다음_유효한_charset을_쓴다(sleep
     soup = crawler.fetch_page("https://example.kr/x")
 
     assert "한글 본문 확인" in soup.get_text()
+
+
+# --------------------------------------------------------------------------
+# 실패 집계 - 요청이 실패해 0건인 사이클을 «성공·0건» 으로 적지 않기 위해
+# (naver_finance 가 HTTP 400 을 맞으며 2026-11-19~12-18 내내 success·0건 으로 적혔다)
+# --------------------------------------------------------------------------
+
+def test_HTTP_400으로_재시도를_다_쓴_사이클은_실패_집계를_돌려준다(sleeps):
+    crawler = make_json_crawler([FakeJsonResponse(400)] * 3)
+    crawler.begin_cycle()
+    crawler.fetch_json("https://stock.naver.com/api/domestic/news/list", params={"pageSize": 100})
+
+    note = crawler.failure_note()
+
+    assert note is not None
+    assert "성공 0" in note
+    assert "HTTP 400 1" in note
+
+
+def test_실패가_없으면_실패_집계는_None(sleeps):
+    crawler = make_json_crawler([FakeJsonResponse()])
+    crawler.begin_cycle()
+    crawler.fetch_json("https://stock.naver.com/api/x")
+
+    assert crawler.failure_note() is None
+
+
+def test_요청이_하나도_없으면_실패_집계는_None(sleeps):
+    """dart·global_news 처럼 fetch_page 를 안 쓰는 크롤러를 실패로 몰지 않는다."""
+    crawler = make_crawler([])
+    crawler.begin_cycle()
+
+    assert crawler.failure_note() is None
+
+
+def test_일부만_실패해도_실패_집계를_돌려준다(sleeps):
+    """11-19~11-26 꼴: 4번 중 3번은 200(빈 목록) · 1번은 400 → 0건."""
+    crawler = make_json_crawler(
+        [FakeJsonResponse(payload={"articles": []})] + [FakeJsonResponse(400)] * 3
+    )
+    crawler.begin_cycle()
+    crawler.fetch_json("https://stock.naver.com/api/domestic/news/focus", params={"sid": 401})
+    crawler.fetch_json("https://stock.naver.com/api/domestic/news/list", params={"pageSize": 100})
+
+    note = crawler.failure_note()
+
+    assert "성공 1" in note
+    assert "HTTP 400 1" in note
+
+
+def test_생략만_있고_성공이_없으면_실패_집계를_돌려준다(sleeps):
+    """실패 URL 캐시·회로·예산에 막혀 요청조차 못 나간 사이클도 실패다."""
+    crawler = make_crawler([403, 200])
+    url = "https://www.hankyung.com/premium9/1"
+    crawler.fetch_page(url)
+    crawler.begin_cycle()
+    crawler.fetch_page(url)
+
+    assert "생략 1" in crawler.failure_note()
+
+
+def test_네트워크_오류도_실패_집계에_담긴다(sleeps):
+    boom = requests.exceptions.ConnectionError("연결 실패")
+    crawler = make_crawler([boom, boom, boom])
+    crawler.begin_cycle()
+    crawler.fetch_page("https://www.hankyung.com/e?page=1")
+
+    assert "네트워크오류 1" in crawler.failure_note()

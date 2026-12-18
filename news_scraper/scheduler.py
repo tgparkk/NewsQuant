@@ -66,6 +66,9 @@ class NewsScheduler:
 
         # 신호 원장 스냅샷용 분석기 (첫 스냅샷에서 지연 생성)
         self._trading_analyzer = None
+
+        # 출처별 연속 0건 사이클 수 (_count_zero_streak)
+        self._zero_streaks: Dict[str, int] = {}
     
     def is_market_open(self) -> bool:
         """
@@ -93,6 +96,33 @@ class NewsScheduler:
     # 병렬 크롤링 설정
     MAX_WORKERS = 4           # 최대 동시 크롤러 수
     CRAWLER_TIMEOUT = 300     # 크롤러당 타임아웃 (5분, 초 단위)
+
+    # 연속 0건 사이클이 이만큼 이어지면 ERROR 한 줄을 남기고 collection_log 에 횟수를 적는다.
+    # 실패 집계(failure_note)에 안 잡히는 «200 인데 빈 응답» 도 잡기 위해서다.
+    # 근거: 10-19~11-19 사이클 9,357회 동안 naver_finance·hankyung·mk_news·global_news 는
+    # 0건 사이클이 한 번도 없었다.
+    ZERO_STREAK_ALERT = 3
+    # 0건이 정상인 출처: dart 는 공시 없는 밤·주말에 0건 (같은 기간 953회 · 최장 175연속).
+    ZERO_YIELD_NORMAL_SOURCES = frozenset({'dart'})
+
+    def _count_zero_streak(self, source_name: str, news_count: int) -> int:
+        """출처별 연속 0건 사이클 수를 갱신해 돌려주고, 기준에 닿는 순간 ERROR 를 남긴다.
+
+        크롤러 결과는 collect_all_news 를 도는 한 스레드(as_completed 루프와 그 뒤의
+        회수)에서만 처리되고, 수집 잡은 겹쳐 돌지 않으므로(max_instances=1) 잠금이 필요 없다.
+        """
+        streaks = self._zero_streaks
+        if news_count or source_name in self.ZERO_YIELD_NORMAL_SOURCES:
+            streaks[source_name] = 0
+            return 0
+
+        streaks[source_name] = streaks.get(source_name, 0) + 1
+        if streaks[source_name] == self.ZERO_STREAK_ALERT:
+            logger.error(
+                f"[{source_name}] 연속 {self.ZERO_STREAK_ALERT}회 0건 - 수집이 멈췄을 수 있다 "
+                f"(API 변경·차단·파싱 실패 의심, collection_log 와 사이클 요약 확인)"
+            )
+        return streaks[source_name]
     
     def _run_single_crawler(self, crawler) -> Tuple[str, List, Optional[str]]:
         """
@@ -108,8 +138,17 @@ class NewsScheduler:
             crawler.begin_cycle()
 
         try:
-            news_list = crawler.crawl_news_list(max_pages=3)
-            return (crawler.source_name, news_list or [], None)
+            news_list = crawler.crawl_news_list(max_pages=3) or []
+            error = None
+            if not news_list and hasattr(crawler, 'failure_note'):
+                # 요청이 실패해 0건이면 «성공·0건» 이 아니라 오류다. 크롤러는 HTTP 400 을
+                # 빈 목록으로 돌려주므로 여기서 실패 집계를 올려 받는다
+                # (naver_finance 2026-11-19~12-18: 400 을 맞으며 한 달간 success·0건).
+                # 기사가 있으면 묻지 않는다 - 오류로 넘기면 수확물이 버려진다.
+                note = crawler.failure_note()
+                if note:
+                    error = f"0건 · 요청 실패: {note}"
+            return (crawler.source_name, news_list, error)
         except Exception as e:
             logger.error(f"[{crawler.source_name}] 크롤링 오류: {e}", exc_info=True)
             return (crawler.source_name, [], str(e))
@@ -140,6 +179,7 @@ class NewsScheduler:
             저장된 뉴스 건수
         """
         prefix = "[타임아웃 후 회수] " if recovered else ""
+        zero_streak = self._count_zero_streak(source_name, len(news_list or []))
 
         def _note(msg: Optional[str] = None) -> Optional[str]:
             """회수분임을 collection_log 에 남기기 위한 error_message 조립"""
@@ -159,11 +199,14 @@ class NewsScheduler:
 
         if not news_list:
             logger.warning(f"{prefix}[{source_name}] 수집된 뉴스가 없습니다.")
+            message = "수집된 뉴스 없음"
+            if zero_streak >= self.ZERO_STREAK_ALERT:
+                message += f" (연속 {zero_streak}회)"
             self.db.log_collection(
                 source=source_name,
                 news_count=0,
                 status="success",
-                error_message=_note("수집된 뉴스 없음")
+                error_message=_note(message)
             )
             return 0
 
