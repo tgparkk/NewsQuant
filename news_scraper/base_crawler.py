@@ -536,19 +536,42 @@ class BaseCrawler(ABC):
             # RSS 만 받고 본문 요청이 0건인 사이클).
             # '요청 0 · 성공 0' 을 찍으면 «아무것도 안 했다»로 오해된다.
             return ""
-        parts = [f"요청 {stats['requests']}", f"성공 {stats['success']}"]
-        for status in sorted(stats['status']):
-            parts.append(f"{status} {stats['status'][status]}")
-        if stats['errors']:
-            parts.append(f"네트워크오류 {stats['errors']}")
-        if stats['bad_payload']:
-            parts.append(f"응답형식오류 {stats['bad_payload']}")
-        parts.append(f"생략 {stats['skipped']}")
+        parts = self._stat_parts(status_prefix="")
         if self._breaker.state != "closed":
             parts.append(f"차단기 {self._breaker.state.upper()}")
         if self._cycle_started_at is not None:
             parts.append(f"소요 {self._clock() - self._cycle_started_at:.0f}s")
         return f"[{self.source_name}] " + " · ".join(parts)
+
+    def failure_note(self) -> Optional[str]:
+        """이번 사이클에 실패한 요청이 있었으면 그 집계를 한 줄로, 없으면 None.
+
+        스케줄러가 0건 사이클을 «성공» 으로 적을지 가르는 데 쓴다. HTTP 400 은
+        예외가 아니라 빈 목록으로 돌아오므로, 이것 없이는 naver_finance 가
+        pageSize 400 을 맞던 한 달(2026-11-19~12-18)이 「success · 0건」 으로 적혔다.
+
+        실패 = 상태코드 실패·네트워크 오류·JSON 아닌 응답, 또는 성공 없이 생략만
+        있었던 경우(실패 URL 캐시·회로·예산에 막혀 요청조차 못 나감).
+        """
+        stats = self._stats
+        failed = sum(stats['status'].values()) + stats['errors'] + stats['bad_payload']
+        blocked = stats['skipped'] and not stats['success']
+        if not (failed or blocked):
+            return None
+        return " · ".join(self._stat_parts(status_prefix="HTTP "))
+
+    def _stat_parts(self, status_prefix: str) -> List[str]:
+        """요청·성공·상태코드별 실패·오류·생략 건수를 «· » 로 이을 조각으로."""
+        stats = self._stats
+        parts = [f"요청 {stats['requests']}", f"성공 {stats['success']}"]
+        for status in sorted(stats['status']):
+            parts.append(f"{status_prefix}{status} {stats['status'][status]}")
+        if stats['errors']:
+            parts.append(f"네트워크오류 {stats['errors']}")
+        if stats['bad_payload']:
+            parts.append(f"응답형식오류 {stats['bad_payload']}")
+        parts.append(f"생략 {stats['skipped']}")
+        return parts
 
     # ---------------------------------------------------------------- 요청
     def _guarded_get(self, url: str, retries: int, delay: float,

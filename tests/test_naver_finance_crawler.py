@@ -192,7 +192,8 @@ def test_같은_기사가_여러_섹션에_나와도_한_번만_담긴다():
     assert len(news) == 1
 
 
-def test_max_pages를_넘겨_요청하지_않는다():
+def test_max_pages는_100건_단위로_세어_넘겨_요청하지_않는다():
+    """쪽 크기가 100 이던 때와 같은 범위를 훑는다: max_pages=2 → 200건 = 20건짜리 10쪽."""
     crawler = make_crawler(
         [page([article(article_id=f"{i:010d}")]) for i in range(50)],
         detail_fetch_limit=0,
@@ -201,15 +202,33 @@ def test_max_pages를_넘겨_요청하지_않는다():
     crawler.crawl_news_list(max_pages=2)
 
     pages = [p.get("page") for _, p in crawler.fetch_json.calls]
-    assert max(pages) == 2
+    assert max(pages) == 10
 
 
-def test_pageSize_100으로_요청한다():
-    crawler = make_crawler([page([article()])], detail_fetch_limit=0)
+def test_pageSize는_API_상한_20을_넘지_않는다():
+    """2026-11-19 16:14 부터 pageSize > 20 은 HTTP 400 too_big 이다 (100 으로 한 달 0건)."""
+    crawler = make_crawler([page([article()])] * 8, detail_fetch_limit=0)
 
     crawler.crawl_news_list(max_pages=1)
 
-    assert crawler.fetch_json.calls[0][1]["pageSize"] == 100
+    sizes = {p["pageSize"] for _, p in crawler.fetch_json.calls}
+    assert sizes == {20}
+
+
+def test_스케줄러_max_pages_3이면_섹션당_최근_300건까지_훑는다():
+    """11-19 전처럼 사이클당 300건 창을 지켜야 아침 기동 때 밤사이 기사를 놓치지 않는다
+    (첫 사이클 적재 최대 162건 · 11-09)."""
+    pages_ = [
+        page([article(article_id=f"{p:04d}{i:06d}") for i in range(20)])
+        for p in range(15)
+    ]
+    crawler = make_crawler(pages_, detail_fetch_limit=0)
+
+    news = crawler.crawl_news_list(max_pages=3)
+
+    flash_pages = [p["page"] for url, p in crawler.fetch_json.calls if "news/list" in url]
+    assert max(flash_pages) == 15
+    assert len(news) == 300
 
 
 def test_속보와_주요_섹션을_모두_호출한다():

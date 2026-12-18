@@ -39,7 +39,14 @@ class NaverFinanceCrawler(BaseCrawler):
         {"api": "focus", "key": 404, "name": "채권·선물"},
     ]
 
-    PAGE_SIZE = 100
+    # API 쪽 크기 상한. 2026-11-19 16:14 부터 pageSize 가 20 을 넘으면
+    # HTTP 400 too_big("expected number to be <=20") 이다. 그 전에는 100 을 썼다.
+    PAGE_SIZE = 20
+    # crawl_news_list(max_pages) 의 «쪽» 은 기사 100건 단위로 센다. 쪽 크기가 100 이던
+    # 때와 사이클당 훑는 범위(섹션당 max_pages x 100건)를 같게 두려는 것이다 -
+    # 스케줄러의 max_pages=3 은 섹션당 최근 300건 = API 15쪽. 범위가 60건으로 줄면
+    # 아침 기동 첫 사이클(밤사이 기사, 11-09 에 162건)을 놓친다.
+    ARTICLES_PER_MAX_PAGE = 100
     DEFAULT_DETAIL_FETCH_LIMIT = 30
 
     def __init__(self, detail_fetch_limit: int = DEFAULT_DETAIL_FETCH_LIMIT, **kwargs):
@@ -57,12 +64,17 @@ class NaverFinanceCrawler(BaseCrawler):
 
     # ------------------------------------------------------------------ 목록
     def crawl_news_list(self, max_pages: int = 5) -> List[Dict]:
-        """섹션별로 JSON API 를 훑어 뉴스 목록을 모은다."""
+        """섹션별로 JSON API 를 훑어 뉴스 목록을 모은다.
+
+        Args:
+            max_pages: 섹션당 훑을 범위, 기사 100건 단위 (ARTICLES_PER_MAX_PAGE 참고).
+        """
         date = datetime.now().strftime("%Y%m%d")
         collected: Dict[str, Dict] = {}  # articleId -> news
+        api_pages = max_pages * self.ARTICLES_PER_MAX_PAGE // self.PAGE_SIZE
 
         for section in self.SECTIONS:
-            collected.update(self._crawl_section(section, max_pages, date))
+            collected.update(self._crawl_section(section, api_pages, date))
 
         news_list = list(collected.values())
         if not news_list:
